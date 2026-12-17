@@ -229,7 +229,8 @@ async function startAuthorization(
   service: RunningService,
   requestedScope = "mcp:read offline_access",
   clientState = "client-state",
-  redirectUri = LOOPBACK_REDIRECT
+  redirectUri = LOOPBACK_REDIRECT,
+  browserCookies = ""
 ): Promise<PendingFlow> {
   const register = await request(service, "/register", {
     method: "POST",
@@ -258,9 +259,14 @@ async function startAuthorization(
     code_challenge_method: "S256",
     resource: RESOURCE,
   }).toString();
-  const first = await request(service, `${authorize.pathname}${authorize.search}`);
+  const first = await request(
+    service,
+    `${authorize.pathname}${authorize.search}`,
+    {},
+    browserCookies || undefined
+  );
   expect(first.status, await first.clone().text()).toBe(303);
-  const cookies = cookieValues(first);
+  const cookies = browserCookies ? mergeCookieValues(browserCookies, first) : cookieValues(first);
   const interactionCookies = first.headers
     .getSetCookie()
     .filter((cookie) => cookie.startsWith("__Host-wg_interaction"));
@@ -1420,6 +1426,65 @@ describe("OAuth and MCP integration", () => {
     expect(
       service.state.db.prepare("SELECT COUNT(*) AS count FROM dcr_clients").get()
     ).toMatchObject({ count: 1 });
+  });
+
+  it("completes a different account's sign-in from the same browser", async () => {
+    const service = await start();
+    const first = await oauthFlow(service, "mcp:read", "read");
+    expect(first.cookies).toContain("__Host-wg_session=");
+
+    // Same browser, so the first account's provider session cookie is sent.
+    const pending = await startAuthorization(
+      service,
+      "mcp:read",
+      "second-account-state",
+      LOOPBACK_REDIRECT,
+      first.cookies
+    );
+    expect(pending.cookies).toContain("__Host-wg_session=");
+    const originFetch = service.config.fetch as ReturnType<typeof vi.fn>;
+    originFetch.mockImplementationOnce(async () =>
+      Response.json({
+        api_key: `hcm_${"j".repeat(28)}`,
+        connection: {
+          id: 92,
+          user_id: 43,
+          project_id: 74,
+          client_id: pending.clientId,
+          client_name: "Claude Test",
+          scope: "read",
+        },
+      })
+    );
+    const callback = await request(
+      service,
+      `/oauth/callback?state=${pending.state}&code=second-account-handoff`,
+      {},
+      pending.cookies
+    );
+    // Before the fix the provider answered 200 with a logout form posting to
+    // the unrouted /session/end/confirm, so the client never got a code.
+    expect(callback.status, await callback.clone().text()).toBe(303);
+    const clientRedirect = new URL(callback.headers.get("Location")!);
+    expect(clientRedirect.origin + clientRedirect.pathname).toBe(LOOPBACK_REDIRECT);
+    expect(clientRedirect.searchParams.get("state")).toBe("second-account-state");
+
+    const token = await request(service, "/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: pending.clientId,
+        code: clientRedirect.searchParams.get("code")!,
+        redirect_uri: LOOPBACK_REDIRECT,
+        code_verifier: pending.verifier,
+        resource: RESOURCE,
+      }),
+    });
+    expect(token.status, await token.clone().text()).toBe(200);
+    expect(
+      logEntries(service, "oauth_complete").filter((entry) => entry.result === "ok")
+    ).toHaveLength(2);
   });
 
   it("negotiates the modern protocol with a fresh JSON-only exchange", async () => {

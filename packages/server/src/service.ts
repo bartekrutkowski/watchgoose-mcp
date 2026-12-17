@@ -17,7 +17,7 @@ import {
 import { SqliteState } from "./database.js";
 import { clientFamily, Logger, routeCategory } from "./logger.js";
 import { handleMcp } from "./mcp.js";
-import { createOAuthService } from "./oauth.js";
+import { createOAuthService, dropProviderSessionCookie } from "./oauth.js";
 import { normaliseAuthorizationParams, normaliseRegistration } from "./security.js";
 
 const METHOD_POLICY: Readonly<Record<string, readonly string[]>> = {
@@ -222,6 +222,7 @@ export function createWatchgooseService(config: ServerConfig): WatchgooseService
       fixedResponse(res, 405, "Method not allowed");
       return;
     }
+    dropProviderSessionCookie(req);
     if (url.pathname === "/") {
       res.statusCode = 302;
       res.setHeader("Location", config.docsUrl);

@@ -24,6 +24,7 @@ export interface ServerConfig {
   docsUrl: string;
   openAiAppsChallengeToken?: string;
   googleConnectedAppsToken?: string;
+  museChallengeToken?: string;
   workerSecret: string;
   maintenanceSecret: string;
   encryptionKey: Buffer;
@@ -85,6 +86,13 @@ export function parseGoogleConnectedAppsToken(value: string): string {
   return value;
 }
 
+export function parseMuseChallengeToken(value: string): string {
+  if (!/^[0-9a-f]{64}$/.test(value)) {
+    throw new Error("MUSE_CHALLENGE_TOKEN must be a 64-character lowercase hex token");
+  }
+  return value;
+}
+
 export function loadProductionConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const workerSecret = readSecret(env.MCP_WORKER_SECRET_FILE, "MCP_WORKER_SECRET_FILE")
     .toString("utf8")
@@ -121,6 +129,9 @@ export function loadProductionConfig(env: NodeJS.ProcessEnv = process.env): Serv
       : {}),
     ...(env.GOOGLE_CONNECTED_APPS_TOKEN
       ? { googleConnectedAppsToken: parseGoogleConnectedAppsToken(env.GOOGLE_CONNECTED_APPS_TOKEN) }
+      : {}),
+    ...(env.MUSE_CHALLENGE_TOKEN
+      ? { museChallengeToken: parseMuseChallengeToken(env.MUSE_CHALLENGE_TOKEN) }
       : {}),
     workerSecret,
     maintenanceSecret,

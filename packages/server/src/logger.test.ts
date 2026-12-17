@@ -1,12 +1,31 @@
 import type { IncomingMessage } from "node:http";
 import { describe, expect, it } from "vitest";
-import { clientFamily, Logger, parseRequestId, routeCategory, safeLabel } from "./logger.js";
+import {
+  clientFamily,
+  Logger,
+  parseRequestId,
+  routeCategory,
+  safeLabel,
+  stageClientFamily,
+} from "./logger.js";
 
 function fakeRequest(headers: Record<string, string | string[]>): IncomingMessage {
   return { headers } as unknown as IncomingMessage;
 }
 
 describe("structured logger", () => {
+  it("buckets registered client labels without repeating client-supplied text", () => {
+    expect(stageClientFamily("Claude Code (private workspace)")).toBe("claude-code");
+    expect(stageClientFamily("claude.ai")).toBe("claude");
+    expect(stageClientFamily("ChatGPT / workspace")).toBe("chatgpt");
+    expect(stageClientFamily("Codex CLI")).toBe("codex");
+    expect(stageClientFamily("Muse")).toBe("muse");
+    expect(stageClientFamily("Meta MUSE")).toBe("muse");
+    expect(stageClientFamily("Museum")).toBe("other");
+    expect(stageClientFamily("Private workspace")).toBe("other");
+    expect(stageClientFamily(undefined)).toBe("unknown");
+  });
+
   it("accepts only short alphanumeric request ids", () => {
     expect(parseRequestId("req-123-ABC")).toBe("req-123-ABC");
     expect(parseRequestId("a".repeat(64))).toBe("a".repeat(64));

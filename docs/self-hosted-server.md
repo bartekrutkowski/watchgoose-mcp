@@ -138,6 +138,8 @@ registered DCR name cut to 60 characters, or by `client_family`, the first User 
 | `server_started`                    | `version`, `transient_ttl_s`, `authorization_code_ttl_s`, `access_token_ttl_s`, `refresh_token_ttl_s`, `max_grant_lifetime_s`, and the hosts only of the issuer, callback, connect, handoff and API URLs                                                                                                                                                                           |
 | `server_stopping`, `startup_failed` | `startup_failed` adds `error_name`                                                                                                                                                                                                                                                                                                                                                 |
 | `http_request`                      | `method`, `route` (`mcp`, `oauth_authorize`, `oauth_token`, `oauth_register`, `oauth_discovery`, `oauth_callback`, `health` or `other`), `status`, `duration_ms`, `client_family`, `client_name` when known, `aborted` when the connection closed first                                                                                                                            |
+| `mcp_stage`                         | `grant_ref` when available, `client_family` (registered-name bucket), effective `access` (`read-only` or `read-write`), `stage`, `outcome` (see below)                                                                                                                                                                                                                             |
+| `mcp_tool_failed`                   | `grant_ref` when available, `client_name` when known, `error_name`, `api_status` when available                                                                                                                                                                                                                                                                                    |
 | `mcp_auth_rejected`                 | `reason` (`no_token`, `malformed`, `unknown_or_expired_token`, `no_credential`, `insufficient_scope`, or `origin_unauthorized` when Django answered 401 for the stored credential), `client_name` or `client_family`, `grant_ref` when known                                                                                                                                       |
 | `oauth_interaction_started`         | `interaction_ref`, `client_name`, `expires_at`                                                                                                                                                                                                                                                                                                                                     |
 | `oauth_begin`                       | `result` (`ok`, `expired` or `error`), `reason`, `interaction_ref`, `client_name`, `expires_at`                                                                                                                                                                                                                                                                                    |
@@ -147,6 +149,42 @@ registered DCR name cut to 60 characters, or by `client_family`, the first User 
 | `oidc_refresh_token_consumed`       | none, one line per refresh                                                                                                                                                                                                                                                                                                                                                         |
 | `oidc_grant_revoked`                | `grant_ref`                                                                                                                                                                                                                                                                                                                                                                        |
 | `request_failed`                    | none, an unexpected error escaped a route                                                                                                                                                                                                                                                                                                                                          |
+
+### Reading the activation funnel
+
+On `mcp_stage`, `client_family` is a fixed bucket based on the registered name (`chatgpt`, `codex`,
+`claude`, `claude-code`, `muse`, `other` or `unknown`), not the user-agent token used on
+`http_request`. These are self-reported hints, not verified identities. Effective access requires
+both a write credential and write scope for `read-write`.
+
+Until logs survive container replacement, verify issuance through first task within one worker
+lifetime before submitting the listing. Redeploying the MCP container removes its local logs. If the
+window is lost, repeat the complete test rather than joining unrelated grants.
+
+- `McpConnection.created` is approval. Django sets `exchanged_at` atomically when consuming the
+  one-use handoff. Older exchanges retain a key hash but no timestamp. A successful handoff does not
+  guarantee delivery, binding or token issuance. Only `oauth_grant_issued` records a successful
+  authorization-code exchange; refreshes do not create another first exchange.
+- `mcp_stage` links authenticated single requests to `oauth_complete`, `oauth_grant_issued` and
+  `mcp_tool_failed` by `grant_ref`. For `initialize`, `server/discover` and `tools/list`, `http_ok`
+  and `transport_error` describe HTTP handling only. HTTP 200 can contain a protocol error.
+  Background discovery is not evidence that a person used a tool.
+- For `tools/call`, `api_attempted` means at least one API fetch started, not that it arrived or
+  succeeded. `no_api_dispatch` includes invalid arguments or an unavailable tool. Match any
+  `mcp_tool_failed` diagnostic by request ID; it is not another attempt. The `request` stage records
+  `invalid_json`, `too_large` or `unsupported` without guessing a tool. Authentication rejections
+  remain separate. Batches and unrelated methods have no per-call stage.
+- With trusted edge-generated request IDs, match the callback or API request's `request_id` to
+  Django's `correlation_id` on `mcp_handoff_exchanged` or `mcp_api_call` while logs exist. Django
+  audits are per connection and API operation, not per tool: one health summary can fetch both
+  checks and channels. `mcpfunnel` counts accounts with retained evidence, not seven-day
+  conversions. Older `successful create` totals include matched upserts (HTTP 200); new totals
+  require HTTP 201. Both count as configurations. Recompute before comparing snapshots.
+- Do not persist a new identity mapping. References are truncated, key-dependent hints, not
+  credentials or permanent identifiers. Missing/ambiguous references, key changes, rotated logs and
+  container replacement leave outcomes unknown. In particular, an absence of events is not a
+  failure. Django prunes unfinished connections after 30 days and audit rows after 90. Report only
+  aggregates; never include RPC input, tool arguments, URLs or secrets.
 
 ## SQLite operations
 

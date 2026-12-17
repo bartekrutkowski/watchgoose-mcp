@@ -53,6 +53,18 @@ export function safeLabel(value: unknown, max: number): string | undefined {
   return cleaned.length > max ? cleaned.slice(0, max) : cleaned;
 }
 
+// DCR names can include personal or workspace text even after safeLabel.
+// Keep stage dimensions coarse and independent of user-supplied suffixes.
+export function stageClientFamily(name: string | undefined): string {
+  if (!name) return "unknown";
+  if (/\bclaude[ -]code\b/i.test(name)) return "claude-code";
+  if (/\bclaude\b/i.test(name)) return "claude";
+  if (/\bcodex\b/i.test(name)) return "codex";
+  if (/\bchatgpt\b/i.test(name)) return "chatgpt";
+  if (/\bmuse\b/i.test(name)) return "muse";
+  return "other";
+}
+
 export function clientFamily(userAgent: string | string[] | undefined): string {
   if (typeof userAgent !== "string") return "unknown";
   const match = USER_AGENT_TOKEN.exec(userAgent.trim());

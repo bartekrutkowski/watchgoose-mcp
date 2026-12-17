@@ -1599,9 +1599,87 @@ describe("OAuth and MCP integration", () => {
       const text = result.content[0]?.type === "text" ? result.content[0].text : "";
       expect(result.structuredContent).toEqual(JSON.parse(text));
       expect(JSON.stringify(result.structuredContent)).toBe(text);
+      expect(logEntries(service, "mcp_stage").map((entry) => entry.stage)).toEqual([
+        "server/discover",
+        "tools/list",
+        "tools/call",
+      ]);
     } finally {
       await client.close();
     }
+  });
+
+  it("links authenticated stages to grants without logging RPC input or counting API calls as tools", async () => {
+    const service = await start();
+    const reader = await oauthFlow(service);
+    const writer = await oauthFlow(service, "mcp:read mcp:write", "read+write");
+    const refreshed = await refreshWith(service, reader.clientId, reader.refreshToken!);
+    expect(refreshed.status).toBe(200);
+    const { access_token: renewed } = (await refreshed.json()) as { access_token: string };
+    const grants = logEntries(service, "oauth_grant_issued").map((entry) => entry.grant_ref);
+    expect(grants).toHaveLength(2);
+    expect(grants[0]).not.toBe(grants[1]);
+    const post = (token: string, body: string) =>
+      request(service, "/mcp", {
+        method: "POST",
+        headers: {
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body,
+      });
+    const rpc = (method: string, params: object = {}) =>
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+    await post("bad-token", toolListBody());
+    expect(logEntries(service, "mcp_stage")).toHaveLength(0);
+    await post(
+      reader.accessToken,
+      rpc("initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "lab", version: "1" },
+      })
+    );
+    await post(renewed, toolListBody());
+    await post(
+      reader.accessToken,
+      rpc("tools/call", { name: "create_check", arguments: { name: "PRIVATE-ARGUMENT" } })
+    );
+    await post(reader.accessToken, rpc("tools/call", { name: "PRIVATE-TOOL" }));
+    await post(reader.accessToken, rpc("PRIVATE-METHOD"));
+    await post(reader.accessToken, "PRIVATE-BAD-JSON");
+    await post(reader.accessToken, rpc("resources/subscribe"));
+    const origin = vi.mocked(service.config.fetch);
+    origin.mockClear();
+    origin
+      .mockImplementationOnce(makeOriginFetch())
+      .mockResolvedValueOnce(Response.json({ channels: [] }));
+    const summary = await post(
+      writer.accessToken,
+      rpc("tools/call", { name: "get_health_summary", arguments: {} })
+    );
+    expect(origin).toHaveBeenCalledTimes(2);
+    expect(await summary.json()).toMatchObject({
+      result: { structuredContent: { summary: { total: 1 } } },
+    });
+    const events = logEntries(service, "mcp_stage");
+    for (const event of events) {
+      expect(event.client_family).toBe("claude");
+      expect(event.access).toBe(event.grant_ref === grants[1] ? "read-write" : "read-only");
+      expect(JSON.stringify(event)).not.toContain("Claude Test");
+    }
+    expect(events.map((e) => [e.stage, e.outcome, e.grant_ref])).toEqual([
+      ["initialize", "http_ok", grants[0]],
+      ["tools/list", "http_ok", grants[0]],
+      ["tools/call", "no_api_dispatch", grants[0]],
+      ["tools/call", "no_api_dispatch", grants[0]],
+      ["request", "invalid_json", grants[0]],
+      ["request", "unsupported", grants[0]],
+      ["tools/call", "api_attempted", grants[1]],
+    ]);
+    expect(service.logs.join("\n")).not.toContain("PRIVATE-");
+    expect(service.logs.join("\n")).not.toContain(reader.accessToken);
   });
 
   it("keeps legacy tool text and structured output identical", async () => {

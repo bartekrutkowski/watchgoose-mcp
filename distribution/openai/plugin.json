@@ -40,9 +40,9 @@
         "privacyPolicyURL": "https://watchgoose.com/legal/privacy/",
         "termsOfServiceURL": "https://watchgoose.com/legal/terms/",
         "defaultPrompt": [
+          "Check whether my Watchgoose monitoring is active. If nothing is sending heartbeats, ask me one question about my first job.",
           "Find cron jobs and scheduled tasks in this repository that have no Watchgoose monitoring.",
-          "Set up Watchgoose monitoring for my nightly database backup cron job.",
-          "Which of my Watchgoose checks are down or late, and what happened?"
+          "Set up Watchgoose monitoring for my nightly database backup cron job."
         ],
         "composerIcon": "./assets/icon.png",
         "logo": "./assets/icon.png"

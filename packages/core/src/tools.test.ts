@@ -246,10 +246,21 @@ describe("instructions and prompts", () => {
     expect(firstParagraph).toContain("My First Check");
     expect(firstParagraph).toContain("dashboard_url");
     expect(firstParagraph).toContain("report_run");
+    expect(firstParagraph).toContain("recurring AI routines");
 
     const stdioFirstParagraph = WATCHGOOSE_STDIO_SERVER_INSTRUCTIONS.split("\n\n")[0]!;
     expect(stdioFirstParagraph.length).toBeLessThanOrEqual(512);
     expect(WATCHGOOSE_STDIO_SERVER_INSTRUCTIONS).not.toContain("report_run");
+    for (const intro of [firstParagraph, stdioFirstParagraph]) {
+      expect(intro).toMatch(/^Watchgoose monitors cron jobs, backups,/);
+      expect(intro).toContain("scheduled tasks");
+      expect(intro).toContain("dashboard_url");
+      expect(intro).toContain("get_health_summary");
+      expect(intro).toContain("one question");
+      expect(intro).toContain("schedule, timezone, grace");
+      expect(intro).toContain("create_check");
+      expect(intro).toContain("duplicate");
+    }
   });
 
   it("exposes all four built-in prompts and returns actionable messages", async () => {
@@ -564,6 +575,26 @@ describe("tool calls", () => {
         },
       },
     ]);
+  });
+
+  it("distinguishes empty and active projects without a write grant", async () => {
+    for (const checks of [[], [rawCheck({ status: "up", n_pings: 2 })]]) {
+      const { client } = await createHarness(
+        { access: "read-only", enableWrites: false },
+        undefined,
+        "",
+        [],
+        checks
+      );
+      const result = await client.callTool({ name: "get_health_summary", arguments: {} });
+      expect(result.structuredContent).toMatchObject({
+        summary: {
+          total: checks.length,
+          counts: { up: checks.length, new: 0 },
+          is_fresh_starter_project: false,
+        },
+      });
+    }
   });
 
   it("summarizes project health and flags fresh starter projects", async () => {

@@ -144,6 +144,17 @@ describe("OpenAI plugin package", () => {
     );
   });
 
+  it("starts with monitoring status without barring subsequent approved setup", () => {
+    const [first, ...others] = listing.defaultPrompt;
+    expect(first).toContain("monitoring is active");
+    expect(first).toContain("one question");
+    expect(first).toContain("heartbeats");
+    expect(first).not.toMatch(/read.only|no changes|no pings|counts only/i);
+    expect(others.join(" ")).toMatch(/repository/);
+    expect(others.join(" ")).toMatch(/backup/);
+    expect(listing.longDescription).toMatch(/triage/i);
+  });
+
   it("gives every skill OpenAI metadata with the Watchgoose icon", () => {
     for (const path of skillMetadata) {
       const yaml = readFileSync(resolve(root, "distribution", "openai", path), "utf8");

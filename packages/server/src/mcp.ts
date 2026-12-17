@@ -16,7 +16,7 @@ import type Provider from "oidc-provider";
 import type { ServerConfig } from "./config.js";
 import { MAX_MCP_REQUEST_BYTES } from "./constants.js";
 import type { SqliteState, StoredCredential } from "./database.js";
-import { clientFamily, type Logger } from "./logger.js";
+import { clientFamily, type Logger, stageClientFamily } from "./logger.js";
 import { isAllowedOrigin } from "./security.js";
 
 const REJECTED_METHODS = new Set([
@@ -144,7 +144,7 @@ function createMcpServer(
   credential: StoredCredential,
   config: ServerConfig,
   originFetch: typeof globalThis.fetch,
-  scopes: Set<string>,
+  access: StoredCredential["access"],
   mapError: (error: unknown) => string
 ): McpServer {
   const server = new McpServer(
@@ -157,8 +157,7 @@ function createMcpServer(
       },
     }
   );
-  const canWrite = scopes.has("mcp:write") && credential.access === "read-write";
-  const access = canWrite ? "read-write" : "read-only";
+  const canWrite = access === "read-write";
   registerWatchgooseTools(server, {
     apiKey: credential.apiKey,
     apiUrl: config.apiUrl,
@@ -319,17 +318,36 @@ export async function handleMcp(
   const authentication = await authenticate(req, provider, state, config, logger);
   if (authentication instanceof Response) return authentication;
   const rawBody = await readBody(req);
-  if (!rawBody) return jsonError(413, -32600, "Request too large");
+  // Use exactly the effective access passed to tool registration, not just
+  // the approved credential: a token can carry narrower scopes.
+  const access = authentication.scopes.has("mcp:write")
+    ? authentication.credential.access
+    : "read-only";
+  const dimensions = {
+    grant_ref: logger.ref(authentication.grantId),
+    client_family: stageClientFamily(logger.clientName()),
+    access,
+  };
+  function rejectBody(outcome: "too_large" | "invalid_json" | "unsupported", response: Response) {
+    logger.info("mcp_stage", { ...dimensions, stage: "request", outcome });
+    return response;
+  }
+  if (!rawBody) return rejectBody("too_large", jsonError(413, -32600, "Request too large"));
   let body: unknown;
   try {
     body = JSON.parse(rawBody.toString("utf8")) as unknown;
   } catch {
-    return jsonError(400, -32700, "Parse error");
+    return rejectBody("invalid_json", jsonError(400, -32700, "Parse error"));
   }
-  if (requestMethods(body).some((method) => REJECTED_METHODS.has(method))) {
-    return jsonError(405, -32601, "Subscriptions are not supported");
+  const methods = requestMethods(body);
+  if (methods.some((method) => REJECTED_METHODS.has(method))) {
+    return rejectBody("unsupported", jsonError(405, -32601, "Subscriptions are not supported"));
   }
 
+  // One observation per single RPC, not per origin request. Never attribute a
+  // batch's API traffic to an individual call, or log caller-supplied names.
+  const stage = Array.isArray(body) ? undefined : methods[0];
+  let apiAttempted = false;
   let originUnauthorized = false;
   const originFetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -353,6 +371,7 @@ export async function handleMcp(
     }
     const correlationId = logger.requestId();
     if (correlationId) headers.set("X-Correlation-ID", correlationId);
+    apiAttempted = true;
     const response = await config.fetch(input, { ...init, headers });
     if (response.status === 401) originUnauthorized = true;
     return response;
@@ -363,12 +382,31 @@ export async function handleMcp(
       authentication.credential,
       config,
       originFetch,
-      authentication.scopes,
+      access,
       toolErrorLogger(logger, authentication.grantId)
     );
-  const response = (await isLegacyRequest(request.clone(), body))
-    ? await serveLegacy(request, body, createServer)
-    : await serveModern(request, body, createServer);
+  let response: Response | undefined;
+  try {
+    response = (await isLegacyRequest(request.clone(), body))
+      ? await serveLegacy(request, body, createServer)
+      : await serveModern(request, body, createServer);
+  } finally {
+    // JSON-RPC errors can travel over HTTP 200. Only API audit evidence
+    // establishes a successful operation; a fetch attempt may fail in transit.
+    if (stage === "tools/call") {
+      logger.info("mcp_stage", {
+        ...dimensions,
+        stage,
+        outcome: apiAttempted ? "api_attempted" : "no_api_dispatch",
+      });
+    } else if (stage === "initialize" || stage === "server/discover" || stage === "tools/list") {
+      logger.info("mcp_stage", {
+        ...dimensions,
+        stage,
+        outcome: response?.ok ? "http_ok" : "transport_error",
+      });
+    }
+  }
   if (originUnauthorized) {
     logRejection(logger, req, "origin_unauthorized", { grantId: authentication.grantId });
     state.invalidateGrant(authentication.grantId);

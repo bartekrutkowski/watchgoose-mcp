@@ -45,6 +45,7 @@ export interface OAuthService {
 }
 
 const MAX_OAUTH_STATE_LENGTH = 2_048;
+const SESSION_COOKIE = "__Host-wg_session";
 const MAX_TRACKED_FLOWS = 1_000;
 
 // A failure with a fixed, loggable reason category.
@@ -251,6 +252,26 @@ async function exchangeHandoff(
   }
 }
 
+// Every authorization forces consent on watchgoose.com, so the provider's
+// sign-in session never skips a step. Kept, it only ties the next sign-in in
+// the same browser to the previous account: finishing as a different account
+// then makes the provider render a logout form for /session/end/confirm,
+// which is not routed, and the client never gets its code. Each request is
+// therefore handled as if the browser had no provider session.
+export function dropProviderSessionCookie(req: IncomingMessage): void {
+  const header = req.headers.cookie;
+  if (!header) return;
+  const kept = header
+    .split(";")
+    .map((pair) => pair.trim())
+    .filter((pair) => {
+      const name = pair.split("=", 1)[0];
+      return pair && name !== SESSION_COOKIE && name !== `${SESSION_COOKIE}.sig`;
+    });
+  if (kept.length) req.headers.cookie = kept.join("; ");
+  else delete req.headers.cookie;
+}
+
 function appendResumeCookie(
   req: IncomingMessage,
   provider: Provider,
@@ -362,7 +383,7 @@ export function createOAuthService(
     cookies: {
       keys: cookieKeys,
       names: {
-        session: "__Host-wg_session",
+        session: SESSION_COOKIE,
         interaction: "__Host-wg_interaction",
         // The provider scopes this cookie to /authorize/<uid>, so __Host-
         // would be rejected by browsers because it requires Path=/.

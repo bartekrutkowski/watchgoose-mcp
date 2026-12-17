@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseEncryptionKey, parseGoogleConnectedAppsToken } from "./config.js";
+import {
+  parseEncryptionKey,
+  parseGoogleConnectedAppsToken,
+  parseMuseChallengeToken,
+} from "./config.js";
 import { deriveKey } from "./crypto.js";
 import {
   isAllowedRedirectUri,
@@ -195,5 +199,33 @@ describe("Google Connected Apps compatibility", () => {
     const params = new URLSearchParams("resource=https://other.example/mcp&scope=mcp:read");
     normaliseAuthorizationParams(params, "https://mcp.example/mcp");
     expect(params.getAll("resource")).toEqual(["https://other.example/mcp"]);
+  });
+
+  it("accepts only a 64-character lowercase hex token as MUSE_CHALLENGE_TOKEN", () => {
+    const valid = "0123456789abcdef".repeat(4);
+    expect(parseMuseChallengeToken(valid)).toBe(valid);
+    expect(parseMuseChallengeToken("a".repeat(64))).toBe("a".repeat(64));
+    for (const value of [
+      "",
+      "a".repeat(63),
+      "a".repeat(65),
+      "A".repeat(64),
+      "g".repeat(64),
+      `../${"a".repeat(61)}`,
+      ` ${"a".repeat(63)}`,
+      `${"a".repeat(64)}\n`,
+      '{"verification_tokens":["abc"]}',
+    ]) {
+      let caught: unknown;
+      try {
+        parseMuseChallengeToken(value);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      const message = (caught as Error).message;
+      expect(message).toBe("MUSE_CHALLENGE_TOKEN must be a 64-character lowercase hex token");
+      if (value.length > 0) expect(message).not.toContain(value);
+    }
   });
 });

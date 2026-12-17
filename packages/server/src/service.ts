@@ -115,6 +115,13 @@ export function createWatchgooseService(config: ServerConfig): WatchgooseService
   const logger = new Logger(config.log, config.encryptionKey);
   const state = new SqliteState(config.databasePath, config.encryptionKey, config.now);
   const oauth = createOAuthService(config, state, logger);
+  const museChallengePath =
+    config.museChallengeToken !== undefined
+      ? `/.well-known/muse-challenge/${config.museChallengeToken}`
+      : undefined;
+  const methodPolicy: Readonly<Record<string, readonly string[]>> = museChallengePath
+    ? { ...METHOD_POLICY, [museChallengePath]: ["GET", "HEAD"] }
+    : METHOD_POLICY;
   let listening = false;
   let reservedRefreshRows = 0;
 
@@ -212,7 +219,9 @@ export function createWatchgooseService(config: ServerConfig): WatchgooseService
         return;
       }
     }
-    const methods = METHOD_POLICY[url.pathname];
+    const methods = Object.hasOwn(methodPolicy, url.pathname)
+      ? methodPolicy[url.pathname]
+      : undefined;
     if (!methods) {
       fixedResponse(res, 404, "Not found");
       return;
@@ -264,6 +273,14 @@ export function createWatchgooseService(config: ServerConfig): WatchgooseService
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.end(req.method === "HEAD" ? "" : config.googleConnectedAppsToken);
+      return;
+    }
+    if (museChallengePath && url.pathname === museChallengePath) {
+      fixedResponse(
+        res,
+        200,
+        req.method === "HEAD" ? "" : `muse-challenge=${config.museChallengeToken}`
+      );
       return;
     }
     if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {

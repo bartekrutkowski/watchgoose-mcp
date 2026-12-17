@@ -85,7 +85,8 @@ function makeOriginFetch(scope: "read" | "read+write" = "read"): typeof fetch {
 async function start(
   fetchFn: typeof fetch = makeOriginFetch(),
   openAiAppsChallengeToken?: string,
-  googleConnectedAppsToken?: string
+  googleConnectedAppsToken?: string,
+  museChallengeToken?: string
 ): Promise<RunningService> {
   const directory = mkdtempSync(join(tmpdir(), "watchgoose-mcp-server-"));
   const logs: string[] = [];
@@ -102,6 +103,7 @@ async function start(
     docsUrl: "https://watchgoose.com/docs/mcp/",
     ...(openAiAppsChallengeToken ? { openAiAppsChallengeToken } : {}),
     ...(googleConnectedAppsToken ? { googleConnectedAppsToken } : {}),
+    ...(museChallengeToken ? { museChallengeToken } : {}),
     workerSecret: "w".repeat(32),
     maintenanceSecret: "m".repeat(32),
     encryptionKey: Buffer.alloc(32, 9),
@@ -536,6 +538,59 @@ describe("route and metadata policy", () => {
 
     expect(file.status).toBe(404);
     expect(await file.text()).toBe("Not found");
+  });
+
+  it("serves the Meta Muse domain verification challenge when configured", async () => {
+    const token = "a".repeat(64);
+    const otherToken = "b".repeat(64);
+    const service = await start(makeOriginFetch(), undefined, undefined, token);
+
+    const challenge = await request(service, `/.well-known/muse-challenge/${token}`);
+    expect(challenge.status).toBe(200);
+    expect(challenge.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expect(await challenge.text()).toBe(`muse-challenge=${token}`);
+
+    const head = await request(service, `/.well-known/muse-challenge/${token}`, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expect(await head.text()).toBe("");
+
+    const wrongToken = await request(service, `/.well-known/muse-challenge/${otherToken}`);
+    expect(wrongToken.status).toBe(404);
+    expect(await wrongToken.text()).toBe("Not found");
+
+    const bare = await request(service, "/.well-known/muse-challenge/");
+    expect(bare.status).toBe(404);
+
+    const rejected = await request(service, `/.well-known/muse-challenge/${token}`, {
+      method: "POST",
+    });
+    expect(rejected.status).toBe(405);
+    expect(rejected.headers.get("Allow")).toBe("GET, HEAD");
+
+    const misdirected = await fetch(`${service.base}/.well-known/muse-challenge/${token}`, {
+      headers: {
+        "X-Forwarded-Proto": "http",
+        "X-Forwarded-Host": "wrong.example",
+      },
+    });
+    expect(misdirected.status).toBe(421);
+
+    const logOutput = service.logs.join("\n");
+    expect(logOutput).not.toContain(token);
+    const requestLogs = service.logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((entry) => entry.event === "http_request");
+    expect(requestLogs.length).toBeGreaterThanOrEqual(6);
+    expect(requestLogs.every((entry) => entry.route === "other")).toBe(true);
+  });
+
+  it("hides the Meta Muse domain verification challenge when it is not configured", async () => {
+    const service = await start();
+    const challenge = await request(service, `/.well-known/muse-challenge/${"a".repeat(64)}`);
+
+    expect(challenge.status).toBe(404);
+    expect(await challenge.text()).toBe("Not found");
   });
 
   it("registers a Google account-linking redirect URI", async () => {
